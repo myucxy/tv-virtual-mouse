@@ -18,12 +18,16 @@
 
 ## 安装与上手
 
-1. 按下方步骤构建 APK。在电视开启调试并完成 ADB 授权后，用 `adb install -r app/build/outputs/apk/debug/app-debug.apk` 安装。
+1. 从 [GitHub Releases](https://github.com/myucxy/tv-virtual-mouse/releases/latest) 下载 `tv-virtual-mouse.apk`，在电视端打开 APK 安装。也可以使用 `adb install -r tv-virtual-mouse.apk`。
 2. 打开 TV 虚拟空鼠，从「试用工具 → 打开无障碍设置」启用「TV 虚拟空鼠 · 输入服务」。返回应用后，右上角会显示服务状态。
 3. 进入「遥控映射 → 添加按键」，按一下想映射的遥控器按键，再选择触发方式和动作。例如把菜单键长按设为「切换鼠标」。
 4. 在鼠标模式下，方向键移动光标，短按确定键点击。按住确定键 **200 毫秒**后出现进度环，满 **800 毫秒**再松手会切换滚动锁定。锁定时显示蓝色光标和四向角标，按方向键即可滑动。返回键关闭光标。
 
 ![模拟器中的滚动锁定光标](docs/screenshots/scroll-mode.png)
+
+### 应用更新
+
+正式版默认每天在打开应用时检查 GitHub Releases。也可在「设置和备份 → 应用更新」手动检查或关闭自动检查。发现新版本后，选择「下载并安装」，再在电视的系统界面确认安装。首次从调试版迁移时，请先导出配置。[发布与更新说明](docs/releases.md)
 
 ### 鼠标点击方式
 

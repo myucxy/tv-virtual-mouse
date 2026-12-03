@@ -1,0 +1,94 @@
+name: Publish Android release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+            echo 'Use a release tag in the form vMAJOR.MINOR.PATCH.' >&2
+            exit 1
+          fi
+          code=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
+          if (( code < 1 || code > 2100000000 )); then
+            echo 'Tag exceeds Android versionCode limits.' >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build and test
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sdkmanager --install 'platforms;android-36' 'build-tools;35.0.0'
+          ./gradlew --no-daemon --console=plain -PreleaseTag="$TAG" lintDebug testDebugUnitTest assembleRelease
+
+      - name: Sign APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          : "${RELEASE_KEYSTORE_BASE64:?Missing release keystore secret}"
+          : "${RELEASE_KEYSTORE_PASSWORD:?Missing release keystore password secret}"
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/tv-mouse-XXXXXX.p12")
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias tv-virtual-mouse \
+            --ks-pass env:RELEASE_KEYSTORE_PASSWORD --v4-signing-enabled false \
+            --out tv-virtual-mouse.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$apksigner" verify --print-certs tv-virtual-mouse.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          if [[ "$draft" == false ]]; then
+            echo "Release $TAG already exists. Its published APK will be preserved."
+            exit 0
+          fi
+          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || test "$?" -eq 1; } | sort -V | tail -n 1)
+          mark_latest=true
+          if [[ -n "$latest" && $(printf '%s\n' "$latest" "$TAG" | sort -V | tail -n 1) != "$TAG" ]]; then
+            mark_latest=false
+          fi
+          if [[ "$draft" == true ]]; then
+            gh release upload "$TAG" tv-virtual-mouse.apk --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest="$mark_latest"
+          else
+            gh release create "$TAG" tv-virtual-mouse.apk --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "TV 虚拟空鼠 $TAG" --generate-notes --latest="$mark_latest"
+          fi

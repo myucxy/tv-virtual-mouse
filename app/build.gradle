@@ -1,5 +1,15 @@
 plugins { id 'com.android.application' }
 
+def releaseTag = providers.gradleProperty('releaseTag').orNull
+int releaseCode = 1
+if (releaseTag != null) {
+    def version = releaseTag =~ /^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$/
+    if (!version.matches()) throw new GradleException('releaseTag must be vMAJOR.MINOR.PATCH')
+    long code = version[0][1].toInteger() * 1_000_000L + version[0][2].toInteger() * 1_000L + version[0][3].toInteger()
+    if (code < 1 || code > 2_100_000_000L) throw new GradleException('releaseTag exceeds Android versionCode limits')
+    releaseCode = (int) code
+}
+
 android {
     namespace 'io.github.livingroomcontrols'
     compileSdk 36
@@ -9,12 +19,13 @@ android {
         applicationId 'io.github.livingroomcontrols'
         minSdk 34
         targetSdk 34
-        versionCode 1
-        versionName '0.1.0-dev'
+        versionCode releaseCode
+        versionName (releaseTag == null ? '0.1.0-dev' : releaseTag.substring(1))
         testInstrumentationRunner 'io.github.livingroomcontrols.AndroidSmokeTest'
     }
 
     testOptions { unitTests.includeAndroidResources = true }
+    buildFeatures { buildConfig = true }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

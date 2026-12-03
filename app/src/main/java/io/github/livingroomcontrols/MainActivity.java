@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
     private static final int SURFACE = 0xFF182638;
     private static final int FOCUS = 0xFF79E2C0;
     private ConfigStore store;
+    private UpdateController updates;
     private LinearLayout page;
     private Button first;
     private TextView indicator;
@@ -52,6 +53,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         store = new ConfigStore(this);
+        updates = new UpdateController(this, state);
         render(0);
     }
 
@@ -63,12 +65,24 @@ public final class MainActivity extends Activity {
         super.onResume();
         inForeground = true;
         updateStatus();
+        updates.resume();
     }
 
     @Override protected void onPause() {
         finishCapture();
         inForeground = false;
+        updates.pause();
         super.onPause();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        updates.save(state);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && updates != null) updates.autoCheck();
     }
 
     private void render(int section) {
@@ -239,6 +253,7 @@ public final class MainActivity extends Activity {
         addButton("编辑输入设置", this::editSettings);
         addButton("光标外观与滚动", this::pointerAppearance);
         addButton("鼠标点击方式", this::choosePointerClickMode);
+        addButton("应用更新 · " + BuildConfig.VERSION_NAME, updates::showSettings);
         addButton("应用锁", this::configureLock);
         addButton("设置天气地点", this::configureWeather);
         addButton("按应用匹配刷新率", this::editRefreshProfiles);
@@ -502,6 +517,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == UpdateController.UNKNOWN_SOURCES_REQUEST) {
+            updates.onPermissionResult();
+            return;
+        }
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         try {
