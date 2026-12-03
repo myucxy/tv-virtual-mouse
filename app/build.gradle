@@ -1,0 +1,43 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'io.github.livingroomcontrols'
+    compileSdk 36
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'io.github.livingroomcontrols'
+        minSdk 34
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0-dev'
+        testInstrumentationRunner 'io.github.livingroomcontrols.AndroidSmokeTest'
+    }
+
+    testOptions { unitTests.includeAndroidResources = true }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.17'
+
+
+}
+
+
+
+
+def robolectricSdkDir = providers.gradleProperty('robolectricSdkDir')
+tasks.withType(Test).configureEach {
+    if (project.hasProperty('coreOnly')) exclude '**/AndroidFrameworkTest.class'
+    if (robolectricSdkDir.isPresent()) {
+        systemProperty 'robolectric.offline', 'true'
+        systemProperty 'robolectric.dependency.dir', robolectricSdkDir.get()
+    }
+}
+

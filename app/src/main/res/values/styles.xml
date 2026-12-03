@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">TV 虚拟空鼠</string>
+    <string name="input_recovery_listener">TV 虚拟空鼠 · 唤醒恢复</string>
+    <string name="service_title">TV 虚拟空鼠 · 输入服务</string>
+    <string name="bluetooth_permission_needed">请先在 %1$s 中允许蓝牙访问</string>
+    <string name="service_description">接收遥控器按键，根据你配置的映射执行操作。开启鼠标模式时，方向键移动光标，确定键点击。</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101722</item>
+        <item name="android:colorAccent">#79E2C0</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+    <style name="CaptureRequestTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+</resources>
+

@@ -1,0 +1,25 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+def verifiedMavenDir = providers.gradleProperty('verifiedMavenDir')
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        if (verifiedMavenDir.isPresent()) {
+            maven {
+                url = uri(verifiedMavenDir.get())
+                content { includeModule('org.robolectric', 'nativeruntime-dist-compat') }
+            }
+        }
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'LivingRoomControls'
+include ':app'
+
