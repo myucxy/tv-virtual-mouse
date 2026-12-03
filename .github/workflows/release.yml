@@ -44,11 +44,27 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Android SDK
+        run: |
+          sdk="$RUNNER_TEMP/android-sdk"
+          tools_zip="$RUNNER_TEMP/android-cmdline-tools.zip"
+          curl --fail --location --retry 3 --silent --show-error \
+            https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip \
+            --output "$tools_zip"
+          # This checksum is published in Google's Android SDK repository index.
+          printf '%s  %s\n' 5fdcc763663eefb86a5b8879697aa6088b041e70 "$tools_zip" | sha1sum --check
+          mkdir -p "$sdk/cmdline-tools"
+          unzip -q "$tools_zip" -d "$RUNNER_TEMP/android-cli"
+          mv "$RUNNER_TEMP/android-cli/cmdline-tools" "$sdk/cmdline-tools/19.0"
+          sdkmanager="$sdk/cmdline-tools/19.0/bin/sdkmanager"
+          "$sdkmanager" --sdk_root="$sdk" --licenses < <(yes) > /dev/null
+          "$sdkmanager" --sdk_root="$sdk" --install 'platforms;android-36' 'build-tools;35.0.0'
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+
       - name: Build and test
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          sdkmanager --install 'platforms;android-36' 'build-tools;35.0.0'
           ./gradlew --no-daemon --console=plain -PreleaseTag="$TAG" lintDebug testDebugUnitTest assembleRelease
 
       - name: Sign APK

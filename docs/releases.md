@@ -3,8 +3,8 @@
 向 GitHub 推送 `vMAJOR.MINOR.PATCH` 形式的正式版 Tag 后，GitHub Actions 会构建、检查并用项目的正式证书签名。构建成功后会创建同名 Release，上传 `tv-virtual-mouse.apk`。
 
 ```sh
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 请使用高于上一正式版本的 Tag。Android `versionCode` 由 Tag 换算，公式为 `MAJOR × 1000000 + MINOR × 1000 + PATCH`。`MINOR` 和 `PATCH` 范围为 0–999，结果须在 1–2100000000 之间。
