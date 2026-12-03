@@ -65,7 +65,16 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          ./gradlew --no-daemon --console=plain -PreleaseTag="$TAG" lintDebug testDebugUnitTest assembleRelease
+          robolectric_sdks="$RUNNER_TEMP/robolectric-sdks"
+          api34=14-robolectric-10818077-i7
+          jar="$robolectric_sdks/android-all-instrumented-$api34.jar"
+          mkdir -p "$robolectric_sdks"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$api34/${jar##*/}" \
+            --output "$jar"
+          printf '%s  %s\n' 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701 "$jar" | sha256sum --check
+          ./gradlew --no-daemon --console=plain -PreleaseTag="$TAG" \
+            -ProbolectricSdkDir="$robolectric_sdks" lintDebug testDebugUnitTest assembleRelease
 
       - name: Sign APK
         env:
