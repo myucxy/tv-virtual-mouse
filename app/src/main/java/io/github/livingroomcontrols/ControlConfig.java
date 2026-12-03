@@ -14,31 +14,47 @@ final class ControlConfig {
     static final int MAX_BINDINGS = 128;
     private final List<Binding> bindings;
     private final List<String> excludedPackages;
+    private final List<String> allowedPackages;
     final int pointerSpeed;
     final int doublePressMs;
     final int longPressMs;
+    final KeyScope keyScope;
 
-    ControlConfig(List<Binding> bindings, List<String> excludedPackages, int pointerSpeed,
-                  int doublePressMs, int longPressMs) {
-        if (bindings.size() > MAX_BINDINGS || excludedPackages.size() > MAX_BINDINGS) {
+    enum KeyScope { ALL, BLACKLIST, WHITELIST, MANUAL }
+
+    ControlConfig(List<Binding> bindings, List<String> excludedPackages, List<String> allowedPackages,
+                  int pointerSpeed, int doublePressMs, int longPressMs, KeyScope keyScope) {
+        if (bindings.size() > MAX_BINDINGS || excludedPackages.size() > MAX_BINDINGS || allowedPackages.size() > MAX_BINDINGS) {
             throw new IllegalArgumentException("配置条目过多");
         }
         this.bindings = List.copyOf(bindings);
         this.excludedPackages = List.copyOf(excludedPackages);
+        this.allowedPackages = List.copyOf(allowedPackages);
         this.pointerSpeed = bounded(pointerSpeed, 8, 160);
         this.doublePressMs = bounded(doublePressMs, 150, 650);
         this.longPressMs = bounded(longPressMs, this.doublePressMs + 40, 2000);
+        this.keyScope = keyScope;
     }
 
     static ControlConfig defaults() {
-        return new ControlConfig(List.of(), List.of(), 36, 300, 650);
+        return new ControlConfig(List.of(), List.of(), List.of(), 36, 300, 650, KeyScope.ALL);
     }
 
     List<Binding> bindings() { return bindings; }
     List<String> excludedPackages() { return excludedPackages; }
+    List<String> allowedPackages() { return allowedPackages; }
+
+    boolean allowsBackgroundKeys(String foreground) {
+        return switch (keyScope) {
+            case ALL -> true;
+            case BLACKLIST -> !foreground.isEmpty() && !excludedPackages.contains(foreground);
+            case WHITELIST -> allowedPackages.contains(foreground);
+            case MANUAL -> false;
+        };
+    }
 
     Binding find(int key, int scan, String foreground) {
-        if (excludedPackages.contains(foreground)) return null;
+        if (!allowsBackgroundKeys(foreground)) return null;
         Binding best = null;
         int currentScore = -1;
         for (Binding entry : bindings) {
@@ -52,21 +68,30 @@ final class ControlConfig {
         return best;
     }
 
+    boolean hasBackgroundBindings(String foreground, boolean remapping) {
+        if (!allowsBackgroundKeys(foreground)) return false;
+        return bindings.stream().anyMatch(binding -> binding.appliesTo(foreground) && binding.enabled(remapping));
+    }
+
     ControlConfig save(Binding binding) {
         ArrayList<Binding> updated = new ArrayList<>(bindings);
         updated.removeIf(existing -> existing.id.equals(binding.id) || existing.sameInput(binding));
         updated.add(binding);
-        return new ControlConfig(updated, excludedPackages, pointerSpeed, doublePressMs, longPressMs);
+        return new ControlConfig(updated, excludedPackages, allowedPackages, pointerSpeed, doublePressMs, longPressMs, keyScope);
     }
 
     ControlConfig remove(String id) {
         ArrayList<Binding> updated = new ArrayList<>(bindings);
         updated.removeIf(item -> item.id.equals(id));
-        return new ControlConfig(updated, excludedPackages, pointerSpeed, doublePressMs, longPressMs);
+        return new ControlConfig(updated, excludedPackages, allowedPackages, pointerSpeed, doublePressMs, longPressMs, keyScope);
     }
 
-    ControlConfig withSettings(List<String> excluded, int speed, int doubleMs, int longMs) {
-        return new ControlConfig(bindings, excluded, speed, doubleMs, longMs);
+    ControlConfig withSettings(int speed, int doubleMs, int longMs) {
+        return new ControlConfig(bindings, excludedPackages, allowedPackages, speed, doubleMs, longMs, keyScope);
+    }
+
+    ControlConfig withKeyScope(KeyScope scope, List<String> excluded, List<String> allowed) {
+        return new ControlConfig(bindings, excluded, allowed, pointerSpeed, doublePressMs, longPressMs, scope);
     }
 
     String exportJson() throws JSONException {
@@ -74,29 +99,35 @@ final class ControlConfig {
         for (Binding binding : bindings) entries.put(binding.toJson());
         return new JSONObject().put("version", SCHEMA).put("bindings", entries)
                 .put("excluded", new JSONArray(excludedPackages)).put("pointerSpeed", pointerSpeed)
-                .put("doublePressMs", doublePressMs).put("longPressMs", longPressMs).toString(2);
+                .put("doublePressMs", doublePressMs).put("longPressMs", longPressMs)
+                .put("allowed", new JSONArray(allowedPackages)).put("keyScope", keyScope.name()).toString(2);
     }
 
     static ControlConfig fromJson(String text) throws JSONException {
         JSONObject object = new JSONObject(text);
         if (object.getInt("version") != SCHEMA) throw new JSONException("不支持此备份版本");
         JSONArray entries = object.getJSONArray("bindings");
-        JSONArray excluded = object.optJSONArray("excluded");
-        if (entries.length() > MAX_BINDINGS || (excluded != null && excluded.length() > MAX_BINDINGS)) {
-            throw new JSONException("配置条目过多");
-        }
+        if (entries.length() > MAX_BINDINGS) throw new JSONException("配置条目过多");
         List<Binding> bindings = new ArrayList<>();
         for (int i = 0; i < entries.length(); i++) bindings.add(Binding.fromJson(entries.getJSONObject(i)));
+        List<String> excluded = parsePackages(object.optJSONArray("excluded"));
+        List<String> allowed = parsePackages(object.optJSONArray("allowed"));
+        KeyScope legacyScope = excluded.isEmpty() ? KeyScope.ALL : KeyScope.BLACKLIST;
+        KeyScope scope = KeyScope.valueOf(object.optString("keyScope", legacyScope.name()));
+        return new ControlConfig(bindings, excluded, allowed, object.optInt("pointerSpeed", 36),
+                object.optInt("doublePressMs", 300), object.optInt("longPressMs", 650), scope);
+    }
+
+    private static List<String> parsePackages(JSONArray entries) throws JSONException {
+        if (entries == null) return List.of();
+        if (entries.length() > MAX_BINDINGS) throw new JSONException("配置条目过多");
         List<String> packages = new ArrayList<>();
-        if (excluded != null) {
-            for (int i = 0; i < excluded.length(); i++) {
-                String value = excluded.getString(i);
-                if (!value.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")) throw new JSONException("无效的包名");
-                packages.add(value);
-            }
+        for (int i = 0; i < entries.length(); i++) {
+            String value = entries.getString(i);
+            if (!value.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")) throw new JSONException("无效的包名");
+            packages.add(value);
         }
-        return new ControlConfig(bindings, packages, object.optInt("pointerSpeed", 36),
-                object.optInt("doublePressMs", 300), object.optInt("longPressMs", 650));
+        return packages;
     }
 
     private static int bounded(int value, int minimum, int maximum) {
@@ -188,7 +219,14 @@ final class ControlConfig {
         }
 
         boolean matches(int key, int scan, String current) {
-            return keyCode == key && (scanCode == 0 || scanCode == scan) && (foreground.isEmpty() || foreground.equals(current));
+            return keyCode == key && (scanCode == 0 || scanCode == scan) && appliesTo(current);
+        }
+
+        boolean appliesTo(String current) { return foreground.isEmpty() || foreground.equals(current); }
+
+        boolean enabled(boolean remapping) {
+            return remapping || single.operation == Operation.REMAP_TOGGLE
+                    || doublePress.operation == Operation.REMAP_TOGGLE || longPress.operation == Operation.REMAP_TOGGLE;
         }
 
         boolean sameInput(Binding binding) {

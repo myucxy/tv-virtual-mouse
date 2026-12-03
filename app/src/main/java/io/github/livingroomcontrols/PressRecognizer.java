@@ -70,6 +70,8 @@ final class PressRecognizer {
         return removed.pressed;
     }
 
+    boolean hasPressedKeys() { return states.values().stream().anyMatch(press -> press.pressed); }
+
     void reset() {
         for (Press press : states.values()) {
             cancel(press.longTask);

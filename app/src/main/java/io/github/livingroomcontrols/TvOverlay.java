@@ -30,6 +30,7 @@ final class TvOverlay {
     private final AccessibilityService context;
     private final WindowManager windows;
     private final Handler handler;
+    private final Runnable onKeyOverlayChanged;
     private View panel;
     private View shade;
     private View clock;
@@ -37,9 +38,10 @@ final class TvOverlay {
     private TextView weather;
     private boolean black;
 
-    TvOverlay(AccessibilityService context, Handler handler) {
+    TvOverlay(AccessibilityService context, Handler handler, Runnable onKeyOverlayChanged) {
         this.context = context;
         this.handler = handler;
+        this.onKeyOverlayChanged = onKeyOverlayChanged;
         windows = context.getSystemService(WindowManager.class);
     }
 
@@ -102,6 +104,7 @@ final class TvOverlay {
         panel = box;
         windows.addView(panel, parameters(dp(278), -2, Gravity.END | Gravity.CENTER_VERTICAL,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, 16, 0));
+        onKeyOverlayChanged.run();
     }
 
     boolean directional(KeyEvent event) {
@@ -149,22 +152,28 @@ final class TvOverlay {
         panel = content;
         windows.addView(panel, parameters(dp(345), -2, Gravity.END | Gravity.CENTER_VERTICAL, 0, 16, 0));
         (first == null ? close : first).requestFocus();
+        onKeyOverlayChanged.run();
     }
 
     void showAppDock(java.util.function.Consumer<String> launch) {
         List<MenuItem> items = new ArrayList<>();
+        var manager = context.getPackageManager();
+        launchableApps(context).forEach(entry -> items.add(new MenuItem(entry.loadLabel(manager).toString(),
+                () -> launch.accept(entry.activityInfo.packageName))));
+        showPanel("应用栏", items);
+    }
+
+    static List<ResolveInfo> launchableApps(android.content.Context context) {
+        var manager = context.getPackageManager();
         LinkedHashMap<String, ResolveInfo> apps = new LinkedHashMap<>();
         for (String category : List.of(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER)) {
             Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(category);
-            for (ResolveInfo entry : context.getPackageManager().queryIntentActivities(intent, 0)) {
+            for (ResolveInfo entry : manager.queryIntentActivities(intent, 0)) {
                 apps.putIfAbsent(entry.activityInfo.packageName, entry);
             }
         }
-        apps.values().stream().sorted((left, right) -> String.CASE_INSENSITIVE_ORDER.compare(
-                left.loadLabel(context.getPackageManager()).toString(), right.loadLabel(context.getPackageManager()).toString()))
-                .forEach(entry -> items.add(new MenuItem(entry.loadLabel(context.getPackageManager()).toString(),
-                        () -> launch.accept(entry.activityInfo.packageName))));
-        showPanel("应用栏", items);
+        return apps.values().stream().sorted((left, right) -> String.CASE_INSENSITIVE_ORDER.compare(
+                left.loadLabel(manager).toString(), right.loadLabel(manager).toString())).toList();
     }
 
     boolean handleBack(KeyEvent event) {
@@ -177,8 +186,24 @@ final class TvOverlay {
         return true;
     }
 
-    void hidePanel() { remove(panel); panel = null; directionalItems = null; }
-    void hideShade() { remove(shade); shade = null; black = false; }
+    boolean needsKeys() { return panel != null || black; }
+
+    void hidePanel() {
+        if (panel == null) return;
+        remove(panel);
+        panel = null;
+        directionalItems = null;
+        onKeyOverlayChanged.run();
+    }
+
+    void hideShade() {
+        if (shade == null) return;
+        remove(shade);
+        shade = null;
+        boolean wasBlack = black;
+        black = false;
+        if (wasBlack) onKeyOverlayChanged.run();
+    }
 
     void toggleShade(boolean fullBlack) {
         boolean shouldOpen = shade == null || black != fullBlack;
@@ -190,6 +215,7 @@ final class TvOverlay {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, 0, 0));
         shade = view;
         black = fullBlack;
+        if (black) onKeyOverlayChanged.run();
     }
 
     void toggleClock() {

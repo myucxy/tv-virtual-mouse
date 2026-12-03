@@ -22,6 +22,25 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w960dp-h540dp-land-television-notouch-dpad")
 public final class AndroidFrameworkTest {
+    @Test public void keyScopesUseTheForegroundAppAndMigrateOldExclusions() throws Exception {
+        var binding = new ControlConfig.Binding("tv", 317, 0, "",
+                new ControlConfig.Action(ControlConfig.Operation.CURSOR, ""), ControlConfig.Action.NONE,
+                ControlConfig.Action.NONE);
+        var base = ControlConfig.defaults().save(binding);
+        var blocked = List.of("com.cibn.tv");
+        var allowed = List.of("io.github.livingroomcontrols");
+        var legacy = new org.json.JSONObject(base.exportJson()).put("excluded", new org.json.JSONArray(blocked));
+        legacy.remove("keyScope");
+        assertNull(ControlConfig.fromJson(legacy.toString()).find(317, 0, "com.cibn.tv"));
+        var blacklist = base.withKeyScope(ControlConfig.KeyScope.BLACKLIST, blocked, allowed);
+        assertFalse(blacklist.hasBackgroundBindings("com.cibn.tv", true));
+        assertEquals(binding, blacklist.find(317, 0, "com.android.tv.settings"));
+        var whitelist = ControlConfig.fromJson(base.withKeyScope(ControlConfig.KeyScope.WHITELIST, blocked, allowed).exportJson());
+        assertFalse(whitelist.hasBackgroundBindings("", true));
+        assertNull(whitelist.find(317, 0, "com.android.tv.settings"));
+        assertEquals(binding, whitelist.find(317, 0, "io.github.livingroomcontrols"));
+    }
+
     @Test public void updateSelectionUsesNumericVersionCodesAndAValidGitHubAsset() throws Exception {
         var release = updateRelease("v1.10.2", "sha256:" + "a".repeat(64));
         var available = ReleaseUpdates.parse(release, ReleaseUpdates.versionCode("v1.9.999"));

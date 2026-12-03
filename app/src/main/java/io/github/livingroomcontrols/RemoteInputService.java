@@ -43,6 +43,9 @@ public final class RemoteInputService extends AccessibilityService implements Sh
     private String managedDisplayApp = "";
     private PressRecognizer recognizer;
     private String foreground = "";
+    private String keyForeground = "";
+    private boolean connected;
+    private final Runnable updateKeyFilter = this::applyKeyFilter;
     private Runnable timer;
     private java.util.function.Predicate<KeyEvent> keyCapture;
     private boolean remapping = true;
@@ -60,14 +63,11 @@ public final class RemoteInputService extends AccessibilityService implements Sh
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
-        AccessibilityServiceInfo information = getServiceInfo();
-        information.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
-        setServiceInfo(information);
         store = new ConfigStore(this);
         config = store.load();
         store.register(this);
-        pointer = new PointerOverlay(this, command -> runAdb(command, false, false));
-        overlays = new TvOverlay(this, main);
+        pointer = new PointerOverlay(this, command -> runAdb(command, false, false), this::requestKeyFilterUpdate);
+        overlays = new TvOverlay(this, main, this::requestKeyFilterUpdate);
         widget = new WebWidget(this, main, () -> foreground);
         appLock = new AppLock(this);
         refreshProfiles = new RefreshProfiles(this);
@@ -80,6 +80,12 @@ public final class RemoteInputService extends AccessibilityService implements Sh
         MediaWatcher.playback = state -> main.post(() -> macros.event("media", state));
         main.post(schedule);
         current = this;
+        connected = true;
+        var activeWindow = getRootInActiveWindow();
+        if (activeWindow != null && activeWindow.getPackageName() != null) {
+            keyForeground = activeWindow.getPackageName().toString();
+        }
+        requestKeyFilterUpdate();
         InputRecovery.requestAdbAtBoot(this);
         readBootTrigger();
     }
@@ -131,16 +137,38 @@ public final class RemoteInputService extends AccessibilityService implements Sh
     void reloadMacros() { if (macros != null) macros.reload(); }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences preferences, String key) {
-        if (ConfigStore.CONFIG_KEY.equals(key)) config = store.load();
+        if (ConfigStore.CONFIG_KEY.equals(key)) {
+            config = store.load();
+            requestKeyFilterUpdate();
+        }
+    }
+
+    private void requestKeyFilterUpdate() {
+        if (!connected) return;
+        main.removeCallbacks(updateKeyFilter);
+        main.post(updateKeyFilter);
+    }
+
+    private void applyKeyFilter() {
+        AccessibilityServiceInfo information = getServiceInfo();
+        if (information == null) return;
+        int flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+        boolean needed = keyCapture != null || pointer.visible() || overlays.needsKeys()
+                || (gamepadMode && config.allowsBackgroundKeys(keyForeground))
+                || config.hasBackgroundBindings(keyForeground, remapping)
+                || !overlayKeys.isEmpty() || !panelKeys.isEmpty() || recognizer.hasPressedKeys();
+        if (((information.flags & flag) != 0) == needed) return;
+        information.flags = needed ? information.flags | flag : information.flags & ~flag;
+        setServiceInfo(information);
     }
 
     @Override protected boolean onKeyEvent(KeyEvent event) {
         if (recognizer == null) return false;
         if (keyCapture != null && keyCapture.test(event)) return true;
-        if (overlays.isLocked()) return false;
         int code = event.getKeyCode();
         if (event.getDeviceId() == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD && syntheticKeys.contains(code)) return false;
-        if (gamepadMode && (event.getSource() & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD) {
+        if (!overlays.isLocked() && gamepadMode && (pointer.visible() || config.allowsBackgroundKeys(keyForeground))
+                && (event.getSource() & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD) {
             if (code == KeyEvent.KEYCODE_BUTTON_START && event.getAction() == KeyEvent.ACTION_UP) { pointer.toggle(); return true; }
             if (code == KeyEvent.KEYCODE_BUTTON_START) return true;
             if (pointer.visible() && (code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_BUTTON_B)) {
@@ -152,20 +180,27 @@ public final class RemoteInputService extends AccessibilityService implements Sh
         }
         long key = ((long) event.getDeviceId() << 32) | ((long) code << 16) | (event.getScanCode() & 0xffffL);
         if (event.getAction() == KeyEvent.ACTION_UP) {
-            if (panelKeys.remove(key)) { overlays.directional(event); return true; }
-            if (overlayKeys.remove(key)) {
-                if (pointer.visible() && PointerOverlay.handles(code)) pointer.input(event, config.pointerSpeed);
+            if (panelKeys.remove(key)) {
+                if (!overlays.isLocked()) overlays.directional(event);
+                requestKeyFilterUpdate();
                 return true;
             }
-            return event.isCanceled() ? recognizer.cancel(key) : recognizer.up(key);
+            if (overlayKeys.remove(key)) {
+                if (pointer.visible() && PointerOverlay.handles(code)) pointer.input(event, config.pointerSpeed);
+                requestKeyFilterUpdate();
+                return true;
+            }
+            boolean handled = event.isCanceled() || overlays.isLocked() ? recognizer.cancel(key) : recognizer.up(key);
+            if (handled) requestKeyFilterUpdate();
+            return handled;
         }
-        if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+        if (event.getAction() != KeyEvent.ACTION_DOWN || overlays.isLocked()) return false;
         if (panelKeys.contains(key)) return true;
-        if (event.getRepeatCount() == 0 && overlays.directional(event)) { panelKeys.add(key); return true; }
         if (overlayKeys.contains(key)) {
             if (pointer.visible() && PointerOverlay.handles(code)) pointer.input(event, config.pointerSpeed);
             return true;
         }
+        if (event.getRepeatCount() == 0 && overlays.directional(event)) { panelKeys.add(key); return true; }
         if (code == KeyEvent.KEYCODE_HOME && pointer.visible()) pointer.close();
         if (event.getRepeatCount() == 0 && (overlays.handleBack(event) || (pointer.visible() && PointerOverlay.handles(code)))) {
             overlayKeys.add(key);
@@ -173,20 +208,22 @@ public final class RemoteInputService extends AccessibilityService implements Sh
             return true;
         }
         if (MainActivity.isInForeground() && isEditorNavigationKey(code)) return false;
-        ControlConfig.Binding binding = config.find(code, event.getScanCode(), foreground);
-        if (!remapping && binding != null && binding.single().operation() != ControlConfig.Operation.REMAP_TOGGLE
-                && binding.doublePress().operation() != ControlConfig.Operation.REMAP_TOGGLE
-                && binding.longPress().operation() != ControlConfig.Operation.REMAP_TOGGLE) binding = null;
+        ControlConfig.Binding binding = config.find(code, event.getScanCode(), keyForeground);
+        if (binding != null && !binding.enabled(remapping)) binding = null;
         return recognizer.down(key, event.getRepeatCount(), binding, config.doublePressMs, config.longPressMs);
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.getPackageName() == null) return;
         String next = event.getPackageName().toString();
-        if (next.equals(foreground)) return;
         // Accessibility overlays also emit window events under this package while another app is in front.
         if (next.equals(getPackageName()) && (!MainActivity.isInForeground() || overlays.isLocked())) return;
         if (next.startsWith("com.android.inputmethod") || next.startsWith("com.google.android.inputmethod")) return;
+        if (!next.equals("com.android.systemui") && !next.equals(keyForeground)) {
+            keyForeground = next;
+            requestKeyFilterUpdate();
+        }
+        if (next.equals(foreground)) return;
         if (appLock.appChanged(next)) {
             pointer.close();
             overlays.hidePanel();
@@ -217,6 +254,7 @@ public final class RemoteInputService extends AccessibilityService implements Sh
     void captureKeys(java.util.function.Predicate<KeyEvent> capture) {
         keyCapture = capture;
         if (capture != null && recognizer != null) recognizer.reset();
+        requestKeyFilterUpdate();
     }
 
     void execute(ControlConfig.Action action) {
@@ -297,7 +335,11 @@ public final class RemoteInputService extends AccessibilityService implements Sh
                 case SCREEN_RECORD -> toggleRecording();
                 case WEB_WIDGET -> widget.toggle(action.value());
                 case CLOSE_OVERLAYS -> { pointer.close(); overlays.hidePanel(); overlays.hideShade(); widget.stop(); }
-                case REMAP_TOGGLE -> { remapping = !remapping; notifyUser(remapping ? "已开启映射" : "已暂停映射"); }
+                case REMAP_TOGGLE -> {
+                    remapping = !remapping;
+                    requestKeyFilterUpdate();
+                    notifyUser(remapping ? "已开启映射" : "已暂停映射");
+                }
                 case LOCK_SCREEN -> global(GLOBAL_ACTION_LOCK_SCREEN);
                 case SLEEP_NOW -> runAdb("input keyevent 223", false, false);
                 case REBOOT -> runAdb("svc power reboot", false, false);
@@ -314,6 +356,7 @@ public final class RemoteInputService extends AccessibilityService implements Sh
                 case GAMEPAD_MODE -> {
                     gamepadMode = !gamepadMode;
                     if (!gamepadMode) pointer.close();
+                    requestKeyFilterUpdate();
                     notifyUser(gamepadMode ? "手柄光标已开启。Start 切换，A 点击，B 退出" : "已关闭手柄光标");
                 }
                 case OPEN_INTENT -> {
@@ -725,6 +768,7 @@ public final class RemoteInputService extends AccessibilityService implements Sh
     @Override public void onInterrupt() { if (pointer != null) pointer.close(); }
 
     @Override public void onDestroy() {
+        connected = false;
         if (current == this) current = null;
         if (store != null) store.unregister(this);
         if (recognizer != null) recognizer.reset();

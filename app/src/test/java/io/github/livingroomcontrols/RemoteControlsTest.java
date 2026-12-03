@@ -61,7 +61,8 @@ public final class RemoteControlsTest {
         ControlConfig.Binding all = fullBinding();
         ControlConfig.Binding scan = new ControlConfig.Binding("scan", 23, 100, "", action(HOME), action(NONE), action(NONE));
         ControlConfig.Binding local = new ControlConfig.Binding("local", 23, 0, "com.imgo.pad", action(CURSOR), action(NONE), action(NONE));
-        ControlConfig settings = new ControlConfig(List.of(all, scan, local), List.of("com.no.input"), 40, 300, 650);
+        ControlConfig settings = new ControlConfig(List.of(all, scan, local), List.of("com.no.input"), List.of(),
+                40, 300, 650, ControlConfig.KeyScope.BLACKLIST);
         assertEquals(local, settings.find(23, 100, "com.imgo.pad"));
         assertEquals(scan, settings.find(23, 100, "com.other.app"));
         assertEquals(all, settings.find(23, 0, "com.other.app"));

@@ -2,6 +2,7 @@ package io.github.livingroomcontrols;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
@@ -19,7 +20,7 @@ public final class AndroidSmokeTest extends Instrumentation {
             launchActivityWithTvNavigation();
             restoresVersionedMappingAndParsesMacroConditions();
             cursorReceivesDpadAndClicksInAndroid();
-            result.putString("stream", "\nPASS: TV entry point and focus, mapping editor, backup round trip, macro trigger parsing, accessibility cursor click.\n");
+            result.putString("stream", "\nPASS: TV launch, mapping, backups, macros, compatibility key filter and accessibility cursor click.\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {
             result.putString("stream", "\nFAIL: " + android.util.Log.getStackTraceString(error));
@@ -86,23 +87,57 @@ public final class AndroidSmokeTest extends Instrumentation {
             activity = (MainActivity) startActivitySync(launch);
             MainActivity target = activity;
             var clicked = new java.util.concurrent.atomic.AtomicBoolean();
-            runOnMainSync(() -> {
-                var stage = new android.widget.FrameLayout(target);
-                Button center = new Button(target);
-                center.setText("Pointer target");
-                center.setFocusable(false);
-                center.setOnClickListener(v -> clicked.set(true));
-                int speed = new ConfigStore(target).load().pointerSpeed;
-                var placement = new android.widget.FrameLayout.LayoutParams(speed * 2, 150, android.view.Gravity.CENTER);
-                placement.leftMargin = speed * 3;
-                stage.addView(center, placement);
-                target.setContentView(stage);
-                RemoteInputService.current.execute(new ControlConfig.Action(ControlConfig.Operation.CURSOR_OPEN, ""));
-            });
-            waitForIdleSync();
-            sendKeyboardReports(automation, 79, 79, 79, 40);
-            waitFor(clicked::get, "The D-pad press did not reach the cursor target");
-            sendKeyboardReports(automation, 41);
+            var store = new ConfigStore(target);
+            var oldConfig = store.load();
+            var mapped = oldConfig.save(new ControlConfig.Binding("smoke-compatibility", 317, 0, "",
+                    new ControlConfig.Action(ControlConfig.Operation.CURSOR, ""), ControlConfig.Action.NONE,
+                    ControlConfig.Action.NONE));
+            try {
+                runOnMainSync(() -> saveConfig(store, mapped.withKeyScope(ControlConfig.KeyScope.ALL,
+                        java.util.List.of(), java.util.List.of())));
+                waitFor(AndroidSmokeTest::filtersKeys, "Global mapping did not request key filtering");
+                runOnMainSync(() -> saveConfig(store, mapped.withKeyScope(ControlConfig.KeyScope.BLACKLIST,
+                        java.util.List.of(target.getPackageName()), java.util.List.of())));
+                waitFor(() -> !filtersKeys(), "Compatibility mode still filters idle keys with mappings present");
+                runOnMainSync(() -> saveConfig(store, mapped.withKeyScope(ControlConfig.KeyScope.WHITELIST,
+                        java.util.List.of(), java.util.List.of(target.getPackageName()))));
+                waitFor(AndroidSmokeTest::filtersKeys, "Whitelisted application did not request key filtering");
+                try {
+                    shell(automation, "am start -a android.settings.SETTINGS");
+                    waitFor(() -> !filtersKeys(), "Leaving the whitelisted app did not release key filtering");
+                } finally { sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); }
+                waitFor(AndroidSmokeTest::filtersKeys, "Returning to the whitelisted app did not restore key filtering");
+                runOnMainSync(() -> saveConfig(store, mapped.withKeyScope(ControlConfig.KeyScope.MANUAL,
+                        java.util.List.of(), java.util.List.of())));
+                waitFor(() -> !filtersKeys(), "Manual mode still filters idle keys");
+                runOnMainSync(() -> {
+                    var stage = new android.widget.FrameLayout(target);
+                    Button center = new Button(target);
+                    center.setText("Pointer target");
+                    center.setFocusable(false);
+                    center.setOnClickListener(v -> clicked.set(true));
+                    int speed = oldConfig.pointerSpeed;
+                    var placement = new android.widget.FrameLayout.LayoutParams(speed * 2, 150, android.view.Gravity.CENTER);
+                    placement.leftMargin = speed * 3;
+                    stage.addView(center, placement);
+                    target.setContentView(stage);
+                    RemoteInputService.current.execute(new ControlConfig.Action(ControlConfig.Operation.CURSOR_OPEN, ""));
+                });
+                waitForIdleSync();
+                waitFor(AndroidSmokeTest::filtersKeys, "Opening the cursor did not request key filtering");
+                sendKeyboardReports(automation, 79, 79, 79, 40);
+                waitFor(clicked::get, "The D-pad press did not reach the cursor target");
+                sendHidReports(automation, """
+                        {"command":"register","id":1,"name":"Smoke remote back","bus":"USB","vid":6353,"pid":16401,
+                         "descriptor":[5,12,9,1,161,1,21,0,37,1,10,36,2,117,1,149,1,129,2,117,7,149,1,129,3,192]}
+                        {"command":"delay","id":1,"duration":500}
+                        {"command":"report","id":1,"report":[1]}
+                        {"command":"delay","id":1,"duration":75}
+                        {"command":"report","id":1,"report":[0]}
+                        {"command":"delay","id":1,"duration":180}
+                        """);
+                waitFor(() -> !filtersKeys(), "Closing the cursor did not release key filtering");
+            } finally { runOnMainSync(() -> saveConfig(store, oldConfig)); }
         } finally {
             if (activity != null) {
                 MainActivity target = activity;
@@ -111,6 +146,17 @@ public final class AndroidSmokeTest extends Instrumentation {
             putSecure(automation, "enabled_accessibility_services", oldServices);
             putSecure(automation, "accessibility_enabled", oldEnabled);
         }
+    }
+
+    private static boolean filtersKeys() {
+        var service = RemoteInputService.current;
+        var info = service == null ? null : service.getServiceInfo();
+        return info != null && (info.flags & AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS) != 0;
+    }
+
+    private static void saveConfig(ConfigStore store, ControlConfig config) {
+        try { store.save(config); }
+        catch (Exception error) { throw new IllegalStateException(error); }
     }
 
     private static void sendKeyboardReports(android.app.UiAutomation automation, int... keyUsages) throws Exception {
@@ -126,10 +172,14 @@ public final class AndroidSmokeTest extends Instrumentation {
             commands.append("{\"command\":\"report\",\"id\":1,\"report\":[0,0,0,0,0,0,0,0]}\n");
             commands.append("{\"command\":\"delay\",\"id\":1,\"duration\":180}\n");
         }
+        sendHidReports(automation, commands.toString());
+    }
+
+    private static void sendHidReports(android.app.UiAutomation automation, String commands) throws Exception {
         var pipes = automation.executeShellCommandRw("hid -");
         try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipes[0])) {
             try (var output = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipes[1])) {
-                output.write(commands.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                output.write(commands.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             input.readAllBytes();
         }

@@ -36,9 +36,11 @@ final class PointerOverlay {
     private Appearance appearance;
     private java.util.function.BiConsumer<Integer, Integer> destination;
     private final java.util.function.Consumer<String> adbInput;
+    private final Runnable onVisibilityChanged;
 
-    PointerOverlay(AccessibilityService service, java.util.function.Consumer<String> adbInput) {
+    PointerOverlay(AccessibilityService service, java.util.function.Consumer<String> adbInput, Runnable onVisibilityChanged) {
         this.adbInput = adbInput;
+        this.onVisibilityChanged = onVisibilityChanged;
         this.service = service;
         windows = service.getSystemService(WindowManager.class);
     }
@@ -93,6 +95,7 @@ final class PointerOverlay {
         params.gravity = Gravity.TOP;
         windows.addView(layer, params);
         cursor = layer;
+        onVisibilityChanged.run();
     }
 
     void pick(java.util.function.BiConsumer<Integer, Integer> selected) {
@@ -112,6 +115,7 @@ final class PointerOverlay {
         scrolling = false;
         okDown = -1;
         pendingGesture = null;
+        onVisibilityChanged.run();
     }
 
     static boolean handles(int code) {

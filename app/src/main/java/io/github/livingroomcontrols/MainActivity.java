@@ -14,6 +14,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -28,6 +29,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 public final class MainActivity extends Activity {
@@ -248,9 +250,10 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
     private void settings() {
-        heading("设置和备份", "速度、按键时序、排除列表和可迁移的 JSON 备份。");
+        heading("设置和备份", "鼠标速度、按键时序、监听范围和配置备份。");
         addButton("开机和唤醒恢复", this::configureInputRecovery);
         addButton("编辑输入设置", this::editSettings);
+        addButton("按键监听范围", this::editKeyScope);
         addButton("光标外观与滚动", this::pointerAppearance);
         addButton("鼠标点击方式", this::choosePointerClickMode);
         addButton("应用更新 · " + BuildConfig.VERSION_NAME, updates::showSettings);
@@ -499,20 +502,90 @@ public final class MainActivity extends Activity {
         EditText speed = labeledField(form, "鼠标速度（每次按键移动像素）", String.valueOf(config.pointerSpeed), true);
         EditText doubleMs = labeledField(form, "双击间隔（毫秒）", String.valueOf(config.doublePressMs), true);
         EditText longMs = labeledField(form, "长按时长（毫秒）", String.valueOf(config.longPressMs), true);
-        EditText ignored = labeledField(form, "不使用映射的应用（每行一个包名）", String.join("\n", config.excludedPackages()), false);
         AlertDialog box = new AlertDialog.Builder(this).setTitle("输入设置").setView(wrap(form))
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
         box.setOnShowListener(window -> box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
-                List<String> excluded = Arrays.stream(ignored.getText().toString().split("\\R"))
-                        .map(String::trim).filter(line -> !line.isEmpty()).distinct().collect(java.util.stream.Collectors.toList());
-                for (String name : excluded) if (!name.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")) throw new IllegalArgumentException("无效包名：" + name);
-                store.save(config.withSettings(excluded, Integer.parseInt(speed.getText().toString()),
+                store.save(store.load().withSettings(Integer.parseInt(speed.getText().toString()),
                         Integer.parseInt(doubleMs.getText().toString()), Integer.parseInt(longMs.getText().toString())));
                 box.dismiss();
             } catch (Exception error) { message(error); }
         }));
         box.show();
+    }
+
+    private void editKeyScope() {
+        ControlConfig config = store.load();
+        LinearLayout form = form();
+        Spinner mode = new Spinner(this, Spinner.MODE_DIALOG);
+        ArrayAdapter<String> options = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"所有应用", "黑名单 · 在所选应用中暂停", "白名单 · 仅在所选应用中启用", "仅在打开鼠标或工具时监听"});
+        mode.setAdapter(options);
+        mode.setSelection(config.keyScope.ordinal());
+        form.addView(mode, row(dp(48), 6));
+        var apps = scopeApps();
+        var blacklist = new java.util.LinkedHashSet<>(config.excludedPackages());
+        var whitelist = new java.util.LinkedHashSet<>(config.allowedPackages());
+        TextView summary = text("", 15, SECONDARY, false);
+        form.addView(summary, row(-2, 6));
+        Button choose = button("选择应用", () -> {
+            var scope = ControlConfig.KeyScope.values()[mode.getSelectedItemPosition()];
+            var selected = scope == ControlConfig.KeyScope.WHITELIST ? whitelist : blacklist;
+            chooseScopeApps(apps, selected, () -> showScopeSummary(summary, apps, selected));
+        });
+        form.addView(choose, row(dp(46), 6));
+        mode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                var scope = ControlConfig.KeyScope.values()[position];
+                boolean hasList = scope == ControlConfig.KeyScope.BLACKLIST || scope == ControlConfig.KeyScope.WHITELIST;
+                choose.setVisibility(hasList ? View.VISIBLE : View.GONE);
+                if (hasList) showScopeSummary(summary, apps, scope == ControlConfig.KeyScope.WHITELIST ? whitelist : blacklist);
+                else summary.setText(scope == ControlConfig.KeyScope.MANUAL
+                        ? "从「试用工具」打开鼠标后才监听方向键。" : "在所有应用中使用已配置的快捷键。");
+            }
+
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("按键监听范围").setView(wrap(form))
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        dialog.setOnShowListener(window -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                store.save(store.load().withKeyScope(ControlConfig.KeyScope.values()[mode.getSelectedItemPosition()],
+                        List.copyOf(blacklist), List.copyOf(whitelist)));
+                dialog.dismiss();
+            } catch (Exception error) { message(error); }
+        }));
+        dialog.show();
+    }
+
+    private LinkedHashMap<String, String> scopeApps() {
+        var apps = new LinkedHashMap<String, String>();
+        for (var entry : TvOverlay.launchableApps(this)) {
+            apps.put(entry.activityInfo.packageName, entry.loadLabel(getPackageManager()).toString());
+        }
+        return apps;
+    }
+
+    private void showScopeSummary(TextView summary, java.util.Map<String, String> apps, java.util.Set<String> selected) {
+        String names = selected.stream().limit(3).map(pkg -> apps.getOrDefault(pkg, pkg))
+                .collect(java.util.stream.Collectors.joining("、"));
+        if (selected.size() > 3) names += " 等 " + selected.size() + " 个应用";
+        summary.setText(selected.isEmpty() ? "未选择应用" : names);
+    }
+
+    private void chooseScopeApps(java.util.Map<String, String> apps, java.util.Set<String> selected, Runnable onSaved) {
+        var choices = new LinkedHashMap<>(apps);
+        for (String pkg : selected) choices.putIfAbsent(pkg, pkg);
+        String[] packages = choices.keySet().toArray(String[]::new);
+        boolean[] checked = new boolean[packages.length];
+        for (int i = 0; i < packages.length; i++) checked[i] = selected.contains(packages[i]);
+        new AlertDialog.Builder(this).setTitle("选择应用")
+                .setMultiChoiceItems(choices.values().toArray(String[]::new), checked, (dialog, which, enabled) -> checked[which] = enabled)
+                .setNegativeButton("取消", null).setPositiveButton("确定", (dialog, which) -> {
+                    selected.clear();
+                    for (int i = 0; i < packages.length; i++) if (checked[i]) selected.add(packages[i]);
+                    onSaved.run();
+                }).show();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
